@@ -1,0 +1,672 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Natural Snake vs Bees</title>
+  <style>
+    html,body{height:100%;margin:0;overflow:hidden;}
+    canvas{display:block;}
+    .hud{
+      position:fixed; left:12px; top:10px;
+      font: 14px/1.25 system-ui, -apple-system, Segoe UI, Roboto, Arial;
+      color: rgba(255,255,255,0.92);
+      background: rgba(0,0,0,0.35);
+      padding: 10px 12px;
+      border-radius: 12px;
+      user-select:none;
+      backdrop-filter: blur(6px);
+      max-width: 320px;
+    }
+    .hint{
+      position:fixed; left:12px; bottom:10px;
+      font: 13px/1.25 system-ui, -apple-system, Segoe UI, Roboto, Arial;
+      color: rgba(255,255,255,0.85);
+      background: rgba(0,0,0,0.22);
+      padding: 6px 10px;
+      border-radius: 12px;
+      user-select:none;
+      backdrop-filter: blur(6px);
+    }
+  </style>
+</head>
+<body>
+  <div class="hud" id="hud"></div>
+  <div class="hint">Move mouse to swim the snake in the river. Eat bees (+1). Touch 💚 near trees to heal bites.</div>
+  <canvas id="c"></canvas>
+
+<script>
+const canvas = document.getElementById("c");
+const ctx = canvas.getContext("2d");
+const hud = document.getElementById("hud");
+
+function resize(){
+  const dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+  canvas.width  = Math.floor(innerWidth * dpr);
+  canvas.height = Math.floor(innerHeight * dpr);
+  canvas.style.width  = innerWidth + "px";
+  canvas.style.height = innerHeight + "px";
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+}
+addEventListener("resize", resize);
+resize();
+
+const rand=(a,b)=>a+Math.random()*(b-a);
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+const dist=(x1,y1,x2,y2)=>Math.hypot(x2-x1,y2-y1);
+
+const mouse = { x: innerWidth/2, y: innerHeight/2, active:false };
+addEventListener("mousemove", e=>{ mouse.x=e.clientX; mouse.y=e.clientY; mouse.active=true; });
+addEventListener("mouseleave", ()=>mouse.active=false);
+addEventListener("touchstart", e=>{
+  const t=e.touches[0]; if(!t) return;
+  mouse.x=t.clientX; mouse.y=t.clientY; mouse.active=true;
+},{passive:true});
+addEventListener("touchmove", e=>{
+  const t=e.touches[0]; if(!t) return;
+  mouse.x=t.clientX; mouse.y=t.clientY;
+},{passive:true});
+addEventListener("touchend", ()=>mouse.active=false, {passive:true});
+
+/* ---------- World: sky + river ---------- */
+function riverRect(){
+  // River band across screen (snake should stay here)
+  const margin = Math.max(80, innerWidth * 0.08);
+  const rx = margin;
+  const rw = innerWidth - margin*2;
+  const ry = innerHeight * 0.18;
+  const rh = innerHeight * 0.64;
+  return {x:rx, y:ry, w:rw, h:rh};
+}
+let RIVER = riverRect();
+
+function drawBackground(){
+  // Sky gradient
+  const g = ctx.createLinearGradient(0,0,0,innerHeight);
+  g.addColorStop(0, "#7ec8ff");
+  g.addColorStop(0.6, "#b9e6ff");
+  g.addColorStop(1, "#dff6ff");
+  ctx.fillStyle = g;
+  ctx.fillRect(0,0,innerWidth,innerHeight);
+
+  // Land (banks)
+  ctx.fillStyle = "rgba(34, 110, 55, 0.95)";
+  ctx.fillRect(0,0,innerWidth,RIVER.y);
+  ctx.fillRect(0,RIVER.y+RIVER.h,innerWidth,innerHeight-(RIVER.y+RIVER.h));
+
+  // River water gradient
+  const wg = ctx.createLinearGradient(RIVER.x,0,RIVER.x+RIVER.w,0);
+  wg.addColorStop(0, "rgba(40,120,190,0.95)");
+  wg.addColorStop(0.5, "rgba(30,160,210,0.95)");
+  wg.addColorStop(1, "rgba(40,120,190,0.95)");
+  ctx.fillStyle = wg;
+  roundRectFill(RIVER.x, RIVER.y, RIVER.w, RIVER.h, 30);
+
+  // River shimmer lines
+  ctx.save();
+  ctx.globalAlpha = 0.18;
+  ctx.strokeStyle = "white";
+  for(let i=0;i<14;i++){
+    const y = RIVER.y + (i+1)*RIVER.h/15;
+    const wob = Math.sin((performance.now()*0.001)+i)*10;
+    ctx.beginPath();
+    ctx.moveTo(RIVER.x+30+wob, y);
+    ctx.lineTo(RIVER.x+RIVER.w-30-wob, y);
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // River border
+  ctx.strokeStyle = "rgba(255,255,255,0.25)";
+  ctx.lineWidth = 3;
+  roundRectStroke(RIVER.x, RIVER.y, RIVER.w, RIVER.h, 30);
+
+  // Few clouds
+  drawCloud(120, 90, 1.2);
+  drawCloud(innerWidth*0.55, 70, 1.5);
+  drawCloud(innerWidth*0.82, 120, 1.1);
+}
+
+function roundRectFill(x,y,w,h,r){
+  ctx.beginPath();
+  ctx.moveTo(x+r,y);
+  ctx.arcTo(x+w,y,x+w,y+h,r);
+  ctx.arcTo(x+w,y+h,x,y+h,r);
+  ctx.arcTo(x,y+h,x,y,r);
+  ctx.arcTo(x,y,x+w,y,r);
+  ctx.closePath();
+  ctx.fill();
+}
+function roundRectStroke(x,y,w,h,r){
+  ctx.beginPath();
+  ctx.moveTo(x+r,y);
+  ctx.arcTo(x+w,y,x+w,y+h,r);
+  ctx.arcTo(x+w,y+h,x,y+h,r);
+  ctx.arcTo(x,y+h,x,y,r);
+  ctx.arcTo(x,y,x+w,y,r);
+  ctx.closePath();
+  ctx.stroke();
+}
+function drawCloud(x,y,s){
+  ctx.save();
+  ctx.translate(x,y);
+  ctx.scale(s,s);
+  ctx.globalAlpha = 0.55;
+  ctx.fillStyle = "white";
+  ctx.beginPath();
+  ctx.arc(0,0,18,0,Math.PI*2);
+  ctx.arc(18,-6,22,0,Math.PI*2);
+  ctx.arc(44,0,18,0,Math.PI*2);
+  ctx.arc(24,10,20,0,Math.PI*2);
+  ctx.fill();
+  ctx.restore();
+}
+
+/* ---------- Healing Trees (on banks) ---------- */
+function makeTrees(){
+  const trees = [];
+  const count = 6;
+  for(let i=0;i<count;i++){
+    const sideTop = (i % 2 === 0);
+    const y = sideTop
+      ? rand(40, RIVER.y - 40)
+      : rand(RIVER.y + RIVER.h + 40, innerHeight - 40);
+    const x = rand(RIVER.x + 80, RIVER.x + RIVER.w - 80);
+
+    // heal icon placed near bank edge
+    const iconY = sideTop ? (RIVER.y + 18) : (RIVER.y + RIVER.h - 18);
+    trees.push({
+      x, y,
+      trunkH: rand(22, 40),
+      crownR: rand(18, 28),
+      icon: { x: x + rand(-30,30), y: iconY, r: 16 },
+      cooldown: 0
+    });
+  }
+  return trees;
+}
+let trees = makeTrees();
+
+function drawTrees(){
+  for(const t of trees){
+    // trunk
+    ctx.fillStyle = "rgba(92, 60, 30, 0.95)";
+    ctx.fillRect(t.x-5, t.y, 10, t.trunkH);
+
+    // crown
+    ctx.fillStyle = "rgba(40, 150, 70, 0.95)";
+    ctx.beginPath();
+    ctx.arc(t.x, t.y-6, t.crownR, 0, Math.PI*2);
+    ctx.arc(t.x-14, t.y, t.crownR*0.75, 0, Math.PI*2);
+    ctx.arc(t.x+14, t.y, t.crownR*0.75, 0, Math.PI*2);
+    ctx.fill();
+
+    // heal icon (only if not on cooldown)
+    if (t.cooldown > 0) t.cooldown--;
+    const active = t.cooldown === 0;
+
+    // glow
+    ctx.save();
+    ctx.globalAlpha = active ? 0.85 : 0.18;
+    ctx.beginPath();
+    ctx.arc(t.icon.x, t.icon.y, t.icon.r+8, 0, Math.PI*2);
+    ctx.fillStyle = "rgba(120,255,180,0.22)";
+    ctx.fill();
+
+    // circle
+    ctx.beginPath();
+    ctx.arc(t.icon.x, t.icon.y, t.icon.r, 0, Math.PI*2);
+    ctx.fillStyle = active ? "rgba(0,0,0,0.18)" : "rgba(0,0,0,0.10)";
+    ctx.fill();
+    ctx.strokeStyle = active ? "rgba(255,255,255,0.45)" : "rgba(255,255,255,0.18)";
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    // heart
+    ctx.font = `${Math.floor(t.icon.r*1.4)}px system-ui, -apple-system, Segoe UI, Roboto, Arial`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = active ? "rgba(140,255,200,0.95)" : "rgba(200,255,230,0.35)";
+    ctx.fillText("💚", t.icon.x, t.icon.y+1);
+    ctx.restore();
+  }
+}
+
+/* ---------- Snake ---------- */
+class Snake{
+  constructor(){ this.resetAll(); }
+  resetAll(){
+    this.lives = 3;
+    this.bites = 0;        // 0..29
+    this.score = 0;
+    this.gameOver = false;
+
+    this.radius = 11;
+    this.segmentDist = 8;
+    this.maxSegments = 26;
+    this.segments = [];
+
+    // start inside river
+    this.head = {
+      x: RIVER.x + RIVER.w*0.5,
+      y: RIVER.y + RIVER.h*0.6
+    };
+    this.vx = 1; this.vy = 0;
+    this.baseSpeed = 2.0; // swimming speed (not too fast)
+    this.invuln = 0;
+
+    for(let i=0;i<this.maxSegments;i++){
+      this.segments.push({x:this.head.x - i*this.segmentDist, y:this.head.y});
+    }
+  }
+  get speed(){
+    // mild increase with score
+    return this.baseSpeed + Math.min(2.2, this.score*0.03);
+  }
+  grow(n=5){
+    this.maxSegments = Math.min(230, this.maxSegments + n);
+  }
+  clampToRiver(){
+    // keep snake inside river by steering it back if close to edges
+    const pad = 18;
+    const minX = RIVER.x + pad, maxX = RIVER.x + RIVER.w - pad;
+    const minY = RIVER.y + pad, maxY = RIVER.y + RIVER.h - pad;
+
+    // if out of bounds, push it back (soft)
+    if (this.head.x < minX) this.head.x = minX;
+    if (this.head.x > maxX) this.head.x = maxX;
+    if (this.head.y < minY) this.head.y = minY;
+    if (this.head.y > maxY) this.head.y = maxY;
+  }
+  loseLife(){
+    if (this.invuln>0 || this.gameOver) return;
+    this.lives -= 1;
+    this.bites = 0;
+    this.invuln = 90;
+
+    // reset position + shrink a bit
+    this.head.x = RIVER.x + RIVER.w*0.5;
+    this.head.y = RIVER.y + RIVER.h*0.6;
+    this.vx = 1; this.vy = 0;
+    this.maxSegments = Math.max(26, Math.floor(this.maxSegments*0.85));
+    this.segments = [];
+    for(let i=0;i<this.maxSegments;i++){
+      this.segments.push({x:this.head.x - i*this.segmentDist, y:this.head.y});
+    }
+    if (this.lives <= 0) this.gameOver = true;
+  }
+  heal(amount){
+    // reduce bites (heal)
+    this.bites = Math.max(0, this.bites - amount);
+  }
+  step(){
+    if (this.gameOver) return;
+    if (this.invuln>0) this.invuln--;
+
+    const tx = mouse.active ? mouse.x : (RIVER.x + RIVER.w*0.5);
+    const ty = mouse.active ? mouse.y : (RIVER.y + RIVER.h*0.5);
+
+    // swim-like steering (smooth, slower turn)
+    const dx = tx - this.head.x;
+    const dy = ty - this.head.y;
+    const d  = Math.hypot(dx,dy) || 0.0001;
+    const desiredX = dx/d, desiredY = dy/d;
+
+    const turn = 0.08;
+    this.vx = this.vx*(1-turn) + desiredX*turn;
+    this.vy = this.vy*(1-turn) + desiredY*turn;
+
+    // normalize
+    const vd = Math.hypot(this.vx,this.vy) || 0.0001;
+    this.vx /= vd; this.vy /= vd;
+
+    // move
+    this.head.x += this.vx*this.speed;
+    this.head.y += this.vy*this.speed;
+
+    // keep in river
+    this.clampToRiver();
+
+    // follow segments
+    this.segments.unshift({x:this.head.x, y:this.head.y});
+    while(this.segments.length > this.maxSegments) this.segments.pop();
+  }
+  draw(){
+    const blink = this.invuln>0 && (Math.floor(this.invuln/7)%2===0);
+
+    // underwater shadow
+    ctx.save();
+    ctx.globalAlpha = 0.18;
+    for(let i=this.segments.length-1;i>=0;i--){
+      const p=this.segments[i];
+      const t=i/Math.max(1,this.segments.length-1);
+      const r=this.radius*(0.5+0.5*(1-t));
+      ctx.beginPath();
+      ctx.arc(p.x+4, p.y+6, r, 0, Math.PI*2);
+      ctx.fillStyle="rgba(0,0,0,0.35)";
+      ctx.fill();
+    }
+    ctx.restore();
+
+    ctx.save();
+    ctx.globalAlpha = blink ? 0.35 : 1;
+
+    // body
+    for(let i=this.segments.length-1;i>=0;i--){
+      const p=this.segments[i];
+      const t=i/Math.max(1,this.segments.length-1);
+      const r=this.radius*(0.45+0.55*(1-t));
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, r, 0, Math.PI*2);
+      ctx.fillStyle = `rgba(90, 255, 170, ${0.15 + 0.75*(1-t)})`;
+      ctx.fill();
+    }
+
+    // head
+    ctx.globalAlpha = blink ? 0.42 : 1;
+    ctx.beginPath();
+    ctx.arc(this.head.x, this.head.y, this.radius*1.06, 0, Math.PI*2);
+    ctx.fillStyle="rgba(130,255,210,0.95)";
+    ctx.fill();
+
+    // eyes
+    const ang=Math.atan2(this.vy,this.vx);
+    const ex=Math.cos(ang)*6, ey=Math.sin(ang)*6;
+    const px=-Math.sin(ang)*4, py=Math.cos(ang)*4;
+
+    ctx.beginPath();
+    ctx.arc(this.head.x+ex+px, this.head.y+ey+py, 2.2, 0, Math.PI*2);
+    ctx.arc(this.head.x+ex-px, this.head.y+ey-py, 2.2, 0, Math.PI*2);
+    ctx.fillStyle="rgba(0,0,0,0.85)";
+    ctx.fill();
+
+    ctx.restore();
+  }
+}
+
+/* ---------- Bees (slower + grow with bites) ---------- */
+class Bee{
+  constructor(level=0, globalScaleRef){
+    this.globalScaleRef = globalScaleRef; // {value:1}
+    this.reset(level,true);
+  }
+  reset(level=0, first=false){
+    // spawn near river edges so they "attack the river"
+    const side = Math.random() < 0.5 ? "top" : "bottom";
+    this.x = rand(RIVER.x+20, RIVER.x+RIVER.w-20);
+    this.y = side==="top" ? (RIVER.y - rand(30,140)) : (RIVER.y+RIVER.h + rand(30,140));
+    if (first){
+      this.x = rand(RIVER.x, RIVER.x+RIVER.w);
+      this.y = rand(RIVER.y, RIVER.y+RIVER.h);
+    }
+
+    this.vx = rand(-0.6,0.6);
+    this.vy = rand(-0.6,0.6);
+    this.baseSize = rand(7, 10);
+    this.wing = rand(0, Math.PI*2);
+
+    // slower movement (natural)
+    this.maxSpeed = 1.05 + Math.min(1.8, level*0.06) + rand(0,0.25);
+    this.turn = 0.032 + Math.min(0.03, level*0.002);
+
+    // bites are slower
+    this.biteCooldown = 0;
+  }
+  get size(){
+    return this.baseSize * this.globalScaleRef.value;
+  }
+  step(snake, level){
+    const dx = snake.head.x - this.x;
+    const dy = snake.head.y - this.y;
+    const d = Math.hypot(dx,dy) || 0.0001;
+
+    // chase
+    this.vx += (dx/d) * this.turn;
+    this.vy += (dy/d) * this.turn;
+
+    // soft wander
+    this.wing += 0.20;
+    this.vx += Math.cos(this.wing*0.7)*0.012;
+    this.vy += Math.sin(this.wing*0.9)*0.012;
+
+    // cap
+    const sp = Math.hypot(this.vx,this.vy) || 0.0001;
+    const lim = this.maxSpeed;
+    if(sp>lim){ this.vx=(this.vx/sp)*lim; this.vy=(this.vy/sp)*lim; }
+
+    this.x += this.vx;
+    this.y += this.vy;
+
+    // keep around river zone
+    if (this.x < RIVER.x-120) this.x = RIVER.x+RIVER.w+120;
+    if (this.x > RIVER.x+RIVER.w+120) this.x = RIVER.x-120;
+    if (this.y < -200) this.y = innerHeight + 200;
+    if (this.y > innerHeight + 200) this.y = -200;
+
+    if (this.biteCooldown>0) this.biteCooldown--;
+  }
+  draw(){
+    ctx.save();
+    ctx.translate(this.x,this.y);
+    const ang=Math.atan2(this.vy,this.vx);
+    ctx.rotate(ang);
+
+    // wings
+    const flap=Math.sin(this.wing)*6;
+    ctx.globalAlpha=0.6;
+    ctx.fillStyle="rgba(255,255,255,0.85)";
+    ctx.beginPath();
+    ctx.ellipse(-3,-flap, 10*this.globalScaleRef.value, 4*this.globalScaleRef.value, 0.2, 0, Math.PI*2);
+    ctx.ellipse(-3, flap, 10*this.globalScaleRef.value, 4*this.globalScaleRef.value, -0.2, 0, Math.PI*2);
+    ctx.fill();
+
+    // body
+    ctx.globalAlpha=1;
+    ctx.fillStyle="#ffd84d";
+    ctx.beginPath();
+    ctx.ellipse(0,0, this.size, this.size*0.55, 0, 0, Math.PI*2);
+    ctx.fill();
+
+    // stripes
+    ctx.strokeStyle="rgba(0,0,0,0.85)";
+    ctx.lineWidth=3;
+    const s=this.size;
+    for(const sx of [-s*0.25, s*0.15, s*0.55]){
+      ctx.beginPath();
+      ctx.moveTo(sx,-s*0.45);
+      ctx.lineTo(sx, s*0.45);
+      ctx.stroke();
+    }
+
+    // head
+    ctx.fillStyle="rgba(0,0,0,0.9)";
+    ctx.beginPath();
+    ctx.arc(this.size*0.95,0,this.size*0.30,0,Math.PI*2);
+    ctx.fill();
+
+    ctx.restore();
+  }
+}
+
+/* ---------- Effects ---------- */
+const pops=[];
+function addPop(x,y,kind){
+  pops.push({x,y,r:3,a:1,kind});
+}
+function drawPops(){
+  for(let i=pops.length-1;i>=0;i--){
+    const p=pops[i];
+    p.r += 1.6;
+    p.a *= 0.90;
+    ctx.globalAlpha = p.a;
+    ctx.beginPath();
+    ctx.arc(p.x,p.y,p.r,0,Math.PI*2);
+    ctx.strokeStyle = p.kind==="heal" ? "rgba(120,255,180,0.95)"
+                   : p.kind==="bite" ? "rgba(255,90,90,0.95)"
+                   : "rgba(120,220,255,0.95)";
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    if (p.a < 0.05) pops.splice(i,1);
+  }
+  ctx.globalAlpha = 1;
+}
+
+/* ---------- Game ---------- */
+const snake = new Snake();
+const beeScale = { value: 1.0 }; // grows as bites happen (global)
+let bees = [];
+
+function levelFromScore(score){ return Math.floor(score/12); }
+function desiredBeeCount(score){
+  // intensity but not too much
+  return clamp(8 + Math.floor(score/6), 8, 28);
+}
+function syncBees(){
+  const level = levelFromScore(snake.score);
+  const want = desiredBeeCount(snake.score);
+  while(bees.length < want) bees.push(new Bee(level, beeScale));
+  while(bees.length > want) bees.pop();
+}
+syncBees();
+
+function snakeEatBees(){
+  const level = levelFromScore(snake.score);
+  for(const b of bees){
+    // snake head eats
+    if (dist(snake.head.x,snake.head.y,b.x,b.y) < snake.radius + b.size*0.85){
+      snake.score += 1;
+      snake.grow(5);
+      addPop(b.x,b.y,"eat");
+      b.reset(level,false);
+    }
+  }
+}
+
+function beesBiteSnake(){
+  if (snake.invuln>0 || snake.gameOver) return;
+
+  // check some body points for bite
+  const step = Math.max(2, Math.floor(snake.segments.length/34));
+  const level = levelFromScore(snake.score);
+
+  for(const b of bees){
+    if (b.biteCooldown>0) continue;
+
+    let bit=false;
+    for(let i=0;i<snake.segments.length;i+=step){
+      const p=snake.segments[i];
+      if (dist(p.x,p.y,b.x,b.y) < (snake.radius*0.65 + b.size*0.85)){
+        bit=true; break;
+      }
+    }
+
+    if(bit){
+      snake.bites += 1;
+      addPop(b.x,b.y,"bite");
+
+      // bees slowly get bigger as bites increase (global)
+      // very slow growth, capped
+      beeScale.value = clamp(beeScale.value + 0.006, 1.0, 1.8);
+
+      // slow bites: long cooldown
+      b.biteCooldown = 26;
+
+      // push bee away a bit
+      const dx=b.x-snake.head.x, dy=b.y-snake.head.y;
+      const d=Math.hypot(dx,dy)||0.0001;
+      b.vx += (dx/d)*0.7;
+      b.vy += (dy/d)*0.7;
+
+      if (snake.bites >= 30){
+        snake.loseLife();
+      }
+    }
+  }
+
+  syncBees();
+}
+
+function healCheck(){
+  if (snake.gameOver) return;
+  for(const t of trees){
+    if (t.cooldown>0) continue;
+    const d = dist(snake.head.x, snake.head.y, t.icon.x, t.icon.y);
+    if (d < snake.radius + t.icon.r){
+      // heal bites a lot + small score
+      const before = snake.bites;
+      snake.heal(12);
+      if (snake.bites < before){
+        snake.score += 1; // bonus
+        addPop(t.icon.x, t.icon.y, "heal");
+        t.cooldown = 220; // cooldown ~3.5s
+        // small bee shrink when healed (optional)
+        beeScale.value = clamp(beeScale.value - 0.05, 1.0, 1.8);
+      }
+    }
+  }
+}
+
+function drawGameOver(){
+  ctx.save();
+  ctx.fillStyle="rgba(0,0,0,0.55)";
+  ctx.fillRect(0,0,innerWidth,innerHeight);
+  ctx.fillStyle="white";
+  ctx.textAlign="center";
+  ctx.font="800 44px system-ui, -apple-system, Segoe UI, Roboto, Arial";
+  ctx.fillText("GAME OVER", innerWidth/2, innerHeight/2 - 10);
+  ctx.font="500 20px system-ui, -apple-system, Segoe UI, Roboto, Arial";
+  ctx.fillText(`Score: ${snake.score}`, innerWidth/2, innerHeight/2 + 26);
+  ctx.font="400 14px system-ui, -apple-system, Segoe UI, Roboto, Arial";
+  ctx.fillText("Refresh page to play again", innerWidth/2, innerHeight/2 + 52);
+  ctx.restore();
+}
+
+/* ---------- Main loop ---------- */
+function loop(){
+  // update world bounds (on resize)
+  RIVER = riverRect();
+
+  drawBackground();
+  drawTrees();
+
+  snake.step();
+
+  const level = levelFromScore(snake.score);
+  for(const b of bees) b.step(snake, level);
+
+  // interactions
+  snakeEatBees();
+  beesBiteSnake();
+  healCheck();
+
+  // draw entities
+  for(const b of bees) b.draw();
+  snake.draw();
+  drawPops();
+
+  // HUD
+  const hearts = "❤️".repeat(Math.max(0,snake.lives));
+  const bitesPct = Math.floor((snake.bites/30)*100);
+
+  hud.innerHTML =
+    `🌤️ Natural River View<br>` +
+    `Score: <b>${snake.score}</b> &nbsp; Level: <b>${level}</b><br>` +
+    `Lives: <b>${hearts || "0"}</b><br>` +
+    `Bee bites: <b>${snake.bites}</b> / 30 (${bitesPct}%)<br>` +
+    `Bees: <b>${bees.length}</b> &nbsp; Bee size: <b>${beeScale.value.toFixed(2)}x</b>` +
+    (snake.invuln>0 ? `<br><span style="color:rgba(255,255,255,0.75)">Snake is safe for a moment...</span>` : "");
+
+  if (snake.gameOver) drawGameOver();
+
+  requestAnimationFrame(loop);
+}
+loop();
+
+// Optional: double click to re-place trees
+addEventListener("dblclick", ()=>{
+  trees = makeTrees();
+});
+</script>
+</body>
+</html>
